@@ -12,7 +12,8 @@ const SEED_OSS_CONFIG: QwenCoderConfig = QwenCoderConfig {
     first_tool_call_framing: "\n\n",
     next_tool_call_framing: "\n",
     tool_call_end: "</seed:tool_call>",
-    trim_parameter_newlines: true,
+    // The template writes values without the newlines Qwen3-Coder adds.
+    trim_parameter_newlines: false,
     structural_tag_builder: None,
 };
 
@@ -28,8 +29,9 @@ const SEED_OSS_CONFIG: QwenCoderConfig = QwenCoderConfig {
 /// </seed:tool_call>
 /// ```
 ///
-/// Seed-OSS shares the Qwen3 Coder grammar exactly; only the two tool-call
-/// wrapper tokens differ (`<seed:tool_call>` / `</seed:tool_call>`). The inner
+/// Seed-OSS shares the Qwen3 Coder grammar; the two tool-call wrapper tokens
+/// differ (`<seed:tool_call>` / `</seed:tool_call>`), and newlines at the ends
+/// of a parameter value belong to the value. The inner
 /// `<function=...>` / `<parameter=...>` grammar and schema-driven argument
 /// conversion are byte-identical, so this delegates to a
 /// [`Qwen3CoderToolParser`] configured with the Seed-OSS markers. This mirrors
@@ -180,6 +182,24 @@ mod tests {
                 "empty": "42",
             })
         );
+    }
+
+    #[test]
+    fn seed_oss_preserves_parameter_newlines_across_chunks() {
+        let input = build_tool_call(
+            "get_weather",
+            &[("location", "\n  SF\n"), ("date", "2026-04-29\n\n")],
+        );
+        for size in 1..=input.chars().count() {
+            let mut parser = SeedOssToolParser::new(&test_tools(), test_tokenizer().as_ref());
+            let output = collect_stream(&mut parser, &split_by_chars(&input, size));
+
+            assert_eq!(output.calls().len(), 1);
+            assert_eq!(
+                serde_json::from_str::<Value>(&output.calls()[0].arguments).unwrap(),
+                json!({ "location": "\n  SF\n", "date": "2026-04-29\n\n" })
+            );
+        }
     }
 
     #[test]

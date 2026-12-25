@@ -6,10 +6,11 @@ seed_oss is Qwen3 with four overridden wrapper tokens, so the shared grammar
 (arg types, multiline values, parallel calls, streaming mechanics, …) is
 already covered by `test_qwen3.py`/`test_qwen3_reasoning.py`. These tests
 cover only what is seed_oss-specific: that the `seed:` token overrides are
-wired through, the reasoning→tool boundary holds with them, the malformed
-header from #46314 no longer drops sibling calls, and the registered adapters
-resolve. Seed-specific budget-reflect tags inside reasoning are also covered
-here because the old dedicated parser tests exercised them.
+wired through, the reasoning→tool boundary holds with them, newlines at the
+ends of a parameter value are kept, the malformed header from #46314 no longer
+drops sibling calls, and the registered adapters resolve. Seed-specific
+budget-reflect tags inside reasoning are also covered here because the old
+dedicated parser tests exercised them.
 """
 
 import json
@@ -155,6 +156,33 @@ def test_basic_streaming(tool_parser, mock_request):
 
     assert collect_function_name(results) == "get_weather"
     assert json.loads(collect_tool_arguments(results)) == {"city": "Tokyo"}
+
+
+@pytest.mark.parametrize(
+    "content", ["print(1)\n", "\n    indented\n", "a\n\n", "\n", "a\nb"]
+)
+def test_parameter_value_keeps_its_newlines(mock_tokenizer, mock_request, content):
+    """The chat template writes values without wrapping newlines, so a newline
+    at either end is part of the argument, such as a file's final newline."""
+    body = (
+        "\n<function=write_file>\n"
+        "<parameter=path>a.py</parameter>\n"
+        f"<parameter=content>{content}</parameter>\n"
+        "</function>\n"
+    )
+    expected = {"path": "a.py", "content": content}
+
+    result = SeedOssParserToolAdapter(mock_tokenizer).extract_tool_calls(
+        f"{TOOL_CALL_START}{body}{TOOL_CALL_END}", mock_request
+    )
+    assert json.loads(result.tool_calls[0].function.arguments) == expected
+
+    deltas = simulate_tool_streaming(
+        SeedOssParserToolAdapter(mock_tokenizer),
+        mock_request,
+        [TOOL_CALL_START, *body, TOOL_CALL_END],
+    )
+    assert json.loads(collect_tool_arguments(deltas)) == expected
 
 
 def test_reasoning_then_tool_call(parser):
